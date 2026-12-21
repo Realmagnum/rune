@@ -426,7 +426,7 @@ impl Renderer<'_> {
             }
         }
         let single_meta = pending_link.as_ref().map(|l| (l.start, l.end, l.size, l.color.is_some()));
-        let mut strong_colors = Vec::new();
+        let mut pre_link_colors = Vec::new();
         let mut rest = Vec::with_capacity(inl.spans.len());
         // Code keeps its own weight/ink in bold text, so defer it only when a later non-link span
         // starts before a code span ends; disjoint code stays in `rest` so `spans_already_flat` hits.
@@ -504,13 +504,30 @@ impl Renderer<'_> {
                         } else if overlaps {
                             // Emit the colour before links so any nested link keeps its own ink
                             // while the strong span still sets weight across the whole run.
-                            strong_colors.push(Span::new(a, b).color(color));
+                            pre_link_colors.push(Span::new(a, b).color(color));
                         } else {
                             sp.color = Some(color);
                         }
                     }
                 }
-                Style::Em => sp.italic = true,
+                Style::Em => {
+                    sp.italic = true;
+                    if let Some(color) = s.emphasis_color {
+                        let overlaps = match single_meta {
+                            Some((ls, le, _, _)) => a32 < le && ls < b32,
+                            None => links.get(links.partition_point(|l| l.end <= a32)).is_some_and(|l| l.start < b32),
+                        };
+                        if in_link.is_some_and(|l| l.3) {
+                            // Inside a coloured link: keep the link's ink.
+                        } else if overlaps {
+                            // Emit the colour before links so any nested link keeps its own ink
+                            // while the emphasis span still sets italic across the whole run.
+                            pre_link_colors.push(Span::new(a, b).color(color));
+                        } else {
+                            sp.color = Some(color);
+                        }
+                    }
+                }
                 Style::Strike | Style::Link | Style::Math => unreachable!(),
             }
             if let Some(l) = pending_link.take_if(|l| l.start < sp.end) { rest.push(l); }
@@ -523,8 +540,8 @@ impl Renderer<'_> {
             // `links` is sorted by `start`, and `rest` ends are monotonic relative to link starts:
             // emitting every link with `l.start < sp.end` before `sp` places each link ahead of
             // any overlapping emphasis while keeping disjoint spans in byte order.
-            let mut merged = Vec::with_capacity(strong_colors.len() + links.len() + rest.len() + code.len());
-            merged.append(&mut strong_colors);
+            let mut merged = Vec::with_capacity(pre_link_colors.len() + links.len() + rest.len() + code.len());
+            merged.append(&mut pre_link_colors);
             let mut links_iter = links.into_iter().peekable();
             for sp in rest {
                 while let Some(l) = links_iter.next_if(|l| l.start < sp.end) {
@@ -535,9 +552,9 @@ impl Renderer<'_> {
             merged.extend(links_iter);
             merged
         };
-        if !strong_colors.is_empty() {
-            strong_colors.extend(out);
-            out = strong_colors;
+        if !pre_link_colors.is_empty() {
+            pre_link_colors.extend(out);
+            out = pre_link_colors;
         }
         out.extend(code);
         (out, span_styles)
@@ -852,7 +869,7 @@ mod tests {
         if !links.is_sorted_by_key(|l| (l.start, l.end)) {
             links.sort_unstable_by_key(|l| (l.start, l.end));
         }
-        let mut strong_colors = Vec::new();
+        let mut pre_link_colors = Vec::new();
         let mut rest = Vec::with_capacity(inl.spans.len());
         let mut code = Vec::new();
         let mut span_styles = Vec::new();
@@ -915,13 +932,27 @@ mod tests {
                             .get(links.partition_point(|l| l.end <= a32))
                             .is_some_and(|l| l.start < b32)
                         {
-                            strong_colors.push(Span::new(a, b).color(color));
+                            pre_link_colors.push(Span::new(a, b).color(color));
                         } else {
                             sp.color = Some(color);
                         }
                     }
                 }
-                Style::Em => sp.italic = true,
+                Style::Em => {
+                    sp.italic = true;
+                    if let Some(color) = s.emphasis_color {
+                        if in_link.is_some_and(|l| l.color.is_some()) {
+                            // Keep the link's ink.
+                        } else if links
+                            .get(links.partition_point(|l| l.end <= a32))
+                            .is_some_and(|l| l.start < b32)
+                        {
+                            pre_link_colors.push(Span::new(a, b).color(color));
+                        } else {
+                            sp.color = Some(color);
+                        }
+                    }
+                }
                 Style::Strike | Style::Link | Style::Math => unreachable!(),
             }
             rest.push(sp);
@@ -929,8 +960,8 @@ mod tests {
         let mut out = if links.is_empty() {
             rest
         } else {
-            let mut merged = Vec::with_capacity(strong_colors.len() + links.len() + rest.len() + code.len());
-            merged.append(&mut strong_colors);
+            let mut merged = Vec::with_capacity(pre_link_colors.len() + links.len() + rest.len() + code.len());
+            merged.append(&mut pre_link_colors);
             let mut links_iter = links.into_iter().peekable();
             for sp in rest {
                 while let Some(l) = links_iter.next_if(|l| l.start < sp.end) {
@@ -941,9 +972,9 @@ mod tests {
             merged.extend(links_iter);
             merged
         };
-        if !strong_colors.is_empty() {
-            strong_colors.extend(out);
-            out = strong_colors;
+        if !pre_link_colors.is_empty() {
+            pre_link_colors.extend(out);
+            out = pre_link_colors;
         }
         out.extend(code);
         (out, span_styles)
@@ -1039,9 +1070,15 @@ mod tests {
             .code_link(Color::WHITE, |s| (s == "foo").then(|| "file:///foo".to_owned()))
             .link_pill(|u| (u == "pill:x").then(|| (rune::PillStyle::new(), None)));
         let empty = Inline::default();
-        for strong_color in [None, Some(Color::WHITE)] {
+        for (strong_color, emphasis_color) in [
+            (None, None),
+            (Some(Color::WHITE), None),
+            (None, Some(Color::BLACK)),
+            (Some(Color::WHITE), Some(Color::BLACK)),
+        ] {
             let mut style = MarkdownStyle::neutral(true);
             style.strong_color = strong_color;
+            style.emphasis_color = emphasis_color;
             let r = super::super::test_renderer(&md, &style, Rc::new(Vec::new()), Rc::new(Vec::new()));
             let font = style.body;
             assert_eq!(r.spans_resolved_with_shortcuts(&empty, &[], &[], &[], font), (Vec::new(), Vec::new()));
@@ -1057,6 +1094,10 @@ mod tests {
                 "**bold [link](https://example.com) text**",
                 "*em [link](https://example.com) text*",
                 "[**bold link**](https://example.com)",
+                "[*em link*](https://example.com)",
+                "**bold *em***",
+                "*em **bold***",
+                "***bold em***",
                 "[a](https://a.example) and [b](https://b.example)",
                 "[a](https://a.example), `bar`, and [b](https://b.example)",
                 "**`bar`**",
@@ -1076,9 +1117,12 @@ mod tests {
                 assert_eq!(
                     rune::text::flatten_spans(&got.0),
                     rune::text::flatten_spans(&want.0),
-                    "spans src={src:?} strong_color={strong_color:?}",
+                    "spans src={src:?} strong_color={strong_color:?} emphasis_color={emphasis_color:?}",
                 );
-                assert_eq!(got.1, want.1, "span_styles src={src:?} strong_color={strong_color:?}");
+                assert_eq!(
+                    got.1, want.1,
+                    "span_styles src={src:?} strong_color={strong_color:?} emphasis_color={emphasis_color:?}"
+                );
             }
 
             let dangling_link = Inline {
@@ -1096,7 +1140,10 @@ mod tests {
     #[test]
     fn disjoint_inline_code_emits_flat_spans_and_overlap_preserves_order() {
         let md = Markdown::new("");
-        let style = MarkdownStyle::neutral(true).strong_color(Color::WHITE).inline_code_text(Color::BLACK);
+        let style = MarkdownStyle::neutral(true)
+            .strong_color(Color::WHITE)
+            .emphasis_color(Color::WHITE)
+            .inline_code_text(Color::BLACK);
         let r = super::super::test_renderer(&md, &style, Rc::new(Vec::new()), Rc::new(Vec::new()));
         for src in [
             "`only`",
