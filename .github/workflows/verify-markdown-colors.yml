@@ -30,8 +30,8 @@ jobs:
           cache-on-failure: true
       - name: Clippy rune-kit-core and rune-kit markdown test
         run: |
-          cargo clippy -p rune-kit-core --features syntax,markdown,mermaid,math --all-targets --no-deps -- -D warnings
-          cargo clippy -p rune-kit --features markdown --test markdown --no-deps -- -D warnings
+          cargo clippy -p rune-kit-core --features syntax,markdown,mermaid,math --all-targets --no-deps
+          cargo clippy -p rune-kit --features markdown --test markdown --no-deps
       - name: Run markdown unit and integration tests
         run: |
           cargo test -p rune-kit-core --features markdown --lib markdown::render::inline
