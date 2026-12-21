@@ -1,0 +1,39 @@
+name: Verify Markdown Colors (Linux)
+
+on:
+  push:
+    branches: [ci/verify-markdown-colors]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Vulkan lavapipe, Linux link libraries, and mold
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 libxkbcommon-dev libwayland-dev mold
+      - name: Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: verify-markdown-colors
+          cache-on-failure: true
+      - name: Clippy rune-kit-core and rune-kit markdown test
+        run: |
+          cargo clippy -p rune-kit-core --features syntax,markdown,mermaid,math --all-targets --no-deps -- -D warnings
+          cargo clippy -p rune-kit --features markdown --test markdown --no-deps -- -D warnings
+      - name: Run markdown unit and integration tests
+        run: |
+          cargo test -p rune-kit-core --features markdown --lib markdown::render::inline
+          cargo test -p rune-kit-core --features markdown --lib markdown::style::hash
+          cargo test -p rune-kit --features markdown --test markdown markdown_strong_heading_color
