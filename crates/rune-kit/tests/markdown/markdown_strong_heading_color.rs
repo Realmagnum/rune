@@ -8,6 +8,23 @@ const STRONG: Color = Color { r: 0.96, g: 0.58, b: 0.12, a: 1.0 };
 const HEADING: Color = Color { r: 0.25, g: 0.82, b: 0.55, a: 1.0 };
 const INLINE_CODE: Color = Color { r: 0.88, g: 0.28, b: 0.72, a: 1.0 };
 const CODE_LINK: Color = Color { r: 0.22, g: 0.78, b: 0.92, a: 1.0 };
+const EMPHASIS: Color = Color { r: 0.92, g: 0.76, b: 0.26, a: 1.0 };
+const BULLET: Color = Color { r: 0.36, g: 0.72, b: 0.95, a: 1.0 };
+const NUMBER: Color = Color { r: 0.68, g: 0.45, b: 0.95, a: 1.0 };
+
+fn non_glyph_count_in<S>(rt: &Runtime<S>, rect: [f32; 4], color: Color) -> usize {
+    rt.instances
+        .iter()
+        .filter(|i| {
+            i.params[1] != rune::render::KIND_GLYPH
+                && i.rect[0] + i.rect[2] > rect[0] - 1.0
+                && i.rect[0] < rect[0] + rect[2] + 1.0
+                && i.rect[1] + i.rect[3] > rect[1] - 1.0
+                && i.rect[1] < rect[1] + rect[3] + 1.0
+                && close_color(i.fill, color)
+        })
+        .count()
+}
 
 fn by_key<S>(rt: &Runtime<S>, key: &str) -> rune::runtime::ElementInfo {
     rt.elements()
@@ -249,4 +266,128 @@ fn toggling_strong_color_and_heading_color_updates_painted_glyphs() {
     assert_eq!(by_key(&rt, "b0").text_color, Some(HEADING));
     assert!(rt.instances.iter().any(|i| i.params[1] == rune::render::KIND_GLYPH && close_color(i.fill, HEADING)));
     assert!(rt.instances.iter().any(|i| i.params[1] == rune::render::KIND_GLYPH && close_color(i.fill, STRONG)));
+}
+
+#[test]
+fn defaults_leave_emphasis_and_list_markers_unchanged() {
+    const DOC: &str = "Plain *em* text.\n\n- Alpha\n- Beta\n\n1. First\n2. Second\n";
+    let k = Kit::neutral(true);
+    let rt = render_doc(DOC, MarkdownStyle::from_kit(&k), None);
+    let para = by_key(&rt, "b0");
+    assert!(glyph_count_in(&rt, para.rect, k.c.text_base) > 0);
+    assert_eq!(glyph_count_in(&rt, para.rect, EMPHASIS), 0);
+
+    let els = rt.elements();
+    let num_marker = els
+        .iter()
+        .find(|e| e.role == "list-marker" && e.text.as_deref() == Some("1."))
+        .expect("ordered list marker");
+    assert!(glyph_count_in(&rt, num_marker.rect, k.c.text_muted) > 0);
+}
+
+#[test]
+fn emphasis_color_covers_prose_headings_tables_and_yields_to_links_and_code() {
+    const DOC: &str = concat!(
+        "# Heading *em*\n\n",
+        "Plain *amber* words.\n\n",
+        "[*emlink*](https://example.com)\n\n",
+        "*[linkem](https://example.com)*\n\n",
+        "*pre [mid](https://example.com) post*\n\n",
+        "*see https://example.com now*\n\n",
+        "*em `code` and `src/lib.rs`*\n\n",
+        "[*em `code`*](https://example.com)\n\n",
+        "| Col |\n|---|\n| *cell* |\n",
+    );
+    let styled = MarkdownStyle::neutral(true).text(TEXT).muted(MUTED).link(LINK).heading_color(HEADING).emphasis_color(EMPHASIS);
+    let rt = render_doc(DOC, styled.clone(), Some(CODE_LINK));
+
+    let b0 = by_key(&rt, "b0");
+    assert!(glyph_count_in(&rt, b0.rect, HEADING) > 0);
+    assert!(glyph_count_in(&rt, b0.rect, EMPHASIS) > 0);
+
+    let b1 = by_key(&rt, "b1");
+    assert!(glyph_count_in(&rt, b1.rect, TEXT) > 0);
+    assert!(glyph_count_in(&rt, b1.rect, EMPHASIS) > 0);
+
+    for key in ["b2", "b3", "b7"] {
+        let info = by_key(&rt, key);
+        assert!(glyph_count_in(&rt, info.rect, LINK) > 0, "{key} keeps link colour");
+        assert_eq!(glyph_count_in(&rt, info.rect, EMPHASIS), 0, "{key} yields emphasis colour to link");
+    }
+    for key in ["b4", "b5"] {
+        let info = by_key(&rt, key);
+        assert!(glyph_count_in(&rt, info.rect, EMPHASIS) > 0);
+        assert!(glyph_count_in(&rt, info.rect, LINK) > 0);
+    }
+
+    let b6 = by_key(&rt, "b6");
+    assert!(glyph_count_in(&rt, b6.rect, EMPHASIS) > 0);
+    assert!(glyph_count_in(&rt, b6.rect, CODE_LINK) > 0);
+
+    let b8 = by_key(&rt, "b8");
+    assert!(glyph_count_in(&rt, b8.rect, EMPHASIS) > 0);
+
+    let rt_code = render_doc(DOC, styled.inline_code_text(INLINE_CODE), Some(CODE_LINK));
+    let b6_code = by_key(&rt_code, "b6");
+    assert!(glyph_count_in(&rt_code, b6_code.rect, EMPHASIS) > 0);
+    assert!(glyph_count_in(&rt_code, b6_code.rect, INLINE_CODE) > 0);
+    assert!(glyph_count_in(&rt_code, b6_code.rect, CODE_LINK) > 0);
+}
+
+#[test]
+fn list_bullet_and_number_colors_style_markers_independently() {
+    const DOC: &str = "- Alpha\n- Beta\n\n1. First\n2. Second\n";
+    let base = MarkdownStyle::neutral(true).text(TEXT).muted(MUTED);
+
+    let rt_bullet = render_doc(DOC, base.clone().list_bullet_color(BULLET), None);
+    let ul_b = by_key(&rt_bullet, "b0");
+    let ol_b = by_key(&rt_bullet, "b1");
+    assert!(glyph_count_in(&rt_bullet, ul_b.rect, BULLET) > 0);
+    assert!(glyph_count_in(&rt_bullet, ul_b.rect, TEXT) > 0);
+    assert_eq!(glyph_count_in(&rt_bullet, ol_b.rect, BULLET), 0);
+    assert!(glyph_count_in(&rt_bullet, ol_b.rect, MUTED) > 0);
+
+    let rt_outside = render_doc(DOC, base.clone().list_markers_outside(true).list_bullet_color(BULLET).list_number_color(NUMBER), None);
+    let ul_o = by_key(&rt_outside, "b0");
+    let ol_o = by_key(&rt_outside, "b1");
+    assert!(non_glyph_count_in(&rt_outside, ul_o.rect, BULLET) > 0);
+    assert!(glyph_count_in(&rt_outside, ol_o.rect, NUMBER) > 0);
+    assert_eq!(glyph_count_in(&rt_outside, ul_o.rect, NUMBER), 0);
+}
+
+#[test]
+fn toggling_emphasis_and_list_marker_colors_updates_painted_output() {
+    struct State {
+        emph: Option<Color>,
+        bullet: Option<Color>,
+        number: Option<Color>,
+    }
+    let mut rt = Runtime::new(
+        State { emph: None, bullet: None, number: None },
+        |s: &State, _: &mut Cx<State>| {
+            let mut st = MarkdownStyle::neutral(true).text(TEXT).muted(MUTED);
+            if let Some(c) = s.emph { st = st.emphasis_color(c); }
+            if let Some(c) = s.bullet { st = st.list_bullet_color(c); }
+            if let Some(c) = s.number { st = st.list_number_color(c); }
+            col().w(480.0).child(Markdown::new("Body *em*.\n\n- Bullet\n\n1. Number").render(&st).key("md"))
+        },
+        (480.0, 300.0),
+        Env::new(true, 1.0),
+    );
+    rt.set_srgb_blend(false);
+    rt.frame(0.0);
+    assert!(!rt.instances.iter().any(|i| i.params[1] == rune::render::KIND_GLYPH && close_color(i.fill, EMPHASIS)));
+    assert!(!rt.instances.iter().any(|i| i.params[1] == rune::render::KIND_GLYPH && close_color(i.fill, BULLET)));
+    assert!(!rt.instances.iter().any(|i| i.params[1] == rune::render::KIND_GLYPH && close_color(i.fill, NUMBER)));
+
+    rt.update(|s, tx| {
+        tx.instant();
+        s.emph = Some(EMPHASIS);
+        s.bullet = Some(BULLET);
+        s.number = Some(NUMBER);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.instances.iter().any(|i| i.params[1] == rune::render::KIND_GLYPH && close_color(i.fill, EMPHASIS)));
+    assert!(rt.instances.iter().any(|i| i.params[1] == rune::render::KIND_GLYPH && close_color(i.fill, BULLET)));
+    assert!(rt.instances.iter().any(|i| i.params[1] == rune::render::KIND_GLYPH && close_color(i.fill, NUMBER)));
 }
